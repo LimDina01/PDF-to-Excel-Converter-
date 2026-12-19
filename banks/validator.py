@@ -57,17 +57,21 @@ def validate_statement_df(df, tolerance=0.05):
         money_in = row[in_col]
         money_out = row[out_col]
 
-        is_summary = date_col is not None and pd.isna(row[date_col])
-        if is_summary:
+        is_summary = False
+        if date_col is not None and pd.isna(row[date_col]):
             details = str(
                 row.get('TRANSACTION DETAILS', row.get('Description', row.get('DESCRIPTIONS', '')))
             ).strip().lower()
-            if ('opening balance' in details or 'beginning balance' in details) and pd.notna(bal):
-                prev_balance = float(bal)
+            if any(k in details for k in ('opening balance', 'beginning balance', 'closing balance', 'ending balance', 'blocked amount', 'total money', 'credit balance')):
+                is_summary = True
+                if ('opening balance' in details or 'beginning balance' in details) and pd.notna(bal):
+                    prev_balance = float(bal)
+        if is_summary:
             continue
 
         if pd.isna(bal):
             discrepancy_rows.append(idx)
+            prev_balance = 0.0
             continue
 
         bal_f = float(bal)
