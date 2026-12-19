@@ -5,15 +5,22 @@ import re
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from banks.khmer_utils import clean_khmer_text
 from banks.ocr_utils import process_desc_words, is_ocr_available
+from banks.full_ocr_utils import extract_pages_words_ocr
+from banks.validator import run_with_smart_ocr_fallback
 
-def extract_acleda_statement(pdf_path, output_path, progress_callback=None, include_summary=False, use_ocr=True, **kwargs):
-    print(f"Reading ACLEDA PDF: {pdf_path}")
-    
+_ACLEDA_DATE_RE = re.compile(r'^([A-Za-z]{3})\s*(\d{1,2}),?\s*(\d{4})$')
+
+
+def _extract_acleda_df(pdf_path, progress_callback=None, include_summary=False, use_ocr=True, full_page_ocr=False):
+    mode_label = "Smart Local OCR" if full_page_ocr else "Fast Parser"
+    print(f"Reading ACLEDA PDF [{mode_label}]: {pdf_path}")
+
     rows = []
     current_row = None
-    
+    line_tol = 5.5 if full_page_ocr else 4.5
+
     pdfium_doc = None
-    if use_ocr and is_ocr_available():
+    if use_ocr and not full_page_ocr and is_ocr_available():
         try:
             pdfium_doc = pdfium.PdfDocument(pdf_path)
         except Exception:
@@ -21,11 +28,21 @@ def extract_acleda_statement(pdf_path, output_path, progress_callback=None, incl
 
     with pdfplumber.open(pdf_path) as pdf:
         total_pages = len(pdf.pages)
+        ocr_words_by_page = None
+        if full_page_ocr:
+            page_specs = [(idx, p.width, p.height) for idx, p in enumerate(pdf.pages)]
+            ocr_words_by_page = extract_pages_words_ocr(
+                pdf_path, page_specs, use_khmer_ocr=use_ocr, progress_callback=progress_callback
+            )
+
         for i, page in enumerate(pdf.pages):
-            if progress_callback:
-                progress_callback(i + 1, total_pages)
-            print(f"Extracting page {i + 1}...")
-            
+            if progress_callback and not full_page_ocr:
+                try:
+                    progress_callback(i + 1, total_pages, "Fast Parser")
+                except TypeError:
+                    progress_callback(i + 1, total_pages)
+            print(f"Extracting page {i + 1} [{mode_label}]...")
+
             page_img_holder = [None]
             def get_page_img():
                 if page_img_holder[0] is None and pdfium_doc:
@@ -34,18 +51,18 @@ def extract_acleda_statement(pdf_path, output_path, progress_callback=None, incl
                     except Exception:
                         pass
                 return page_img_holder[0]
-            
-            words = page.extract_words()
+
+            words = (ocr_words_by_page or {}).get(i, []) if full_page_ocr else page.extract_words()
             if not words:
                 continue
-                
+
             words.sort(key=lambda w: (w['top'], w['x0']))
             lines = []
             current_line = []
             current_top = words[0]['top']
-            
+
             for w in words:
-                if abs(w['top'] - current_top) > 4.5:
+                if abs(w['top'] - current_top) > line_tol:
                     current_line.sort(key=lambda x: x['x0'])
                     lines.append(current_line)
                     current_line = [w]
@@ -55,41 +72,49 @@ def extract_acleda_statement(pdf_path, output_path, progress_callback=None, incl
             if current_line:
                 current_line.sort(key=lambda x: x['x0'])
                 lines.append(current_line)
-                
+
             for line in lines:
                 line_text = " ".join([w['text'] for w in line])
-                
-                if 'Page:' in line_text or 'DATE DESCRIPTIONS' in line_text or 'ACCOUNT STATEMENT' in line_text or 'FROM ' in line_text or 'ACCOUNT INFORMATION' in line_text or 'Account name :' in line_text or 'Account number :' in line_text or 'Currency :' in line_text or 'Account type :' in line_text or 'SWIFT code :' in line_text or 'TRANSACTION DETAILS' in line_text or 'A CLEDA BANK PLC.' in line_text or 'Address :' in line_text or 'ENDING BALANCE' in line_text or 'The transactions shown above' in line_text or 'DISCLAIMER:' in line_text or 'with seal.' in line_text:
+
+                if 'Page:' in line_text or 'DATE DESCRIPTIONS' in line_text or 'ACCOUNT STATEMENT' in line_text or 'FROM ' in line_text or 'ACCOUNT INFORMATION' in line_text or 'Account name :' in line_text or 'Account number :' in line_text or 'Currency :' in line_text or 'Account type :' in line_text or 'SWIFT code :' in line_text or 'TRANSACTION DETAILS' in line_text or 'A CLEDA BANK PLC.' in line_text or 'ACLEDA BANK PLC' in line_text or 'Address :' in line_text or 'ENDING BALANCE' in line_text or 'The transactions shown above' in line_text or 'DISCLAIMER:' in line_text or 'with seal.' in line_text:
                     continue
-                    
+
                 is_new_row = False
-                if len(line) >= 3:
-                    date_str = f"{line[0]['text']} {line[1]['text']} {line[2]['text']}"
-                    if re.match(r'^[A-Z][a-z]{2} \d{1,2}, \d{4}$', date_str):
-                        is_new_row = True
-                        
+                matched_date = None
+                for n in (1, 2, 3):
+                    if len(line) >= n and line[0]['x0'] < 80:
+                        cand = " ".join(w['text'] for w in line[:n]).strip()
+                        m = _ACLEDA_DATE_RE.match(cand)
+                        if m:
+                            is_new_row = True
+                            matched_date = f"{m.group(1).title()} {m.group(2)}, {m.group(3)}"
+                            break
+
                 if is_new_row:
                     if current_row:
                         rows.append(current_row)
-                        
+
                     current_row = {
-                        'DATE': '',
+                        'DATE': matched_date,
                         'DESCRIPTIONS': '',
                         'CASH OUT (Dr)': '',
                         'CASH IN (Cr)': '',
                         'BALANCE': ''
                     }
-                    
+
                     desc_words = [w for w in line if w['x0'] >= 80 and w['x0'] < 320]
-                    current_row['DESCRIPTIONS'] += process_desc_words(desc_words, get_page_img, use_ocr)
-                    
+                    if full_page_ocr:
+                        current_row['DESCRIPTIONS'] += " ".join(w['text'] for w in desc_words) + " "
+                    else:
+                        current_row['DESCRIPTIONS'] += process_desc_words(desc_words, get_page_img, use_ocr)
+
                     for w in line:
                         x = w['x0']
                         text = w['text']
                         if x < 80:
-                            current_row['DATE'] += text + ' '
+                            pass
                         elif x < 320:
-                            pass # Processed by process_desc_words
+                            pass
                         elif x < 420:
                             current_row['CASH OUT (Dr)'] += text + ' '
                         elif x < 510:
@@ -99,12 +124,15 @@ def extract_acleda_statement(pdf_path, output_path, progress_callback=None, incl
                 else:
                     if current_row:
                         desc_words = [w for w in line if w['x0'] < 320]
-                        current_row['DESCRIPTIONS'] += process_desc_words(desc_words, get_page_img, use_ocr)
+                        if full_page_ocr:
+                            current_row['DESCRIPTIONS'] += " ".join(w['text'] for w in desc_words) + " "
+                        else:
+                            current_row['DESCRIPTIONS'] += process_desc_words(desc_words, get_page_img, use_ocr)
                         for w in line:
                             x = w['x0']
                             text = w['text']
                             if x < 320:
-                                pass # Processed by process_desc_words
+                                pass
                             elif x < 420:
                                 current_row['CASH OUT (Dr)'] += text + ' '
                             elif x < 510:
@@ -114,14 +142,12 @@ def extract_acleda_statement(pdf_path, output_path, progress_callback=None, incl
 
     if current_row:
         rows.append(current_row)
-    
+
     if not rows:
-        print("No transactions found in the PDF. Generating empty statement.")
-        df = pd.DataFrame(columns=['DATE', 'DESCRIPTIONS', 'CASH OUT (Dr)', 'CASH IN (Cr)', 'BALANCE'])
-    else:
-        df = pd.DataFrame(rows)
-        
-    # Clean Khmer text and remove illegal XML characters to prevent openpyxl crashes
+        return None
+
+    df = pd.DataFrame(rows)
+
     def clean_cell_value(val):
         if not isinstance(val, str):
             return val
@@ -131,7 +157,7 @@ def extract_acleda_statement(pdf_path, output_path, progress_callback=None, incl
     for col in df.columns:
         df[col] = df[col].astype(str).str.strip()
         df[col] = df[col].apply(clean_cell_value)
-        
+
     if 'DATE' in df.columns and not df.empty:
         df['DATE'] = pd.to_datetime(df['DATE'], format='%b %d, %Y', errors='coerce')
 
@@ -143,11 +169,32 @@ def extract_acleda_statement(pdf_path, output_path, progress_callback=None, incl
     if 'CASH IN (Cr)' in df.columns and 'CASH OUT (Dr)' in df.columns:
         df['Statement Amount'] = df['CASH IN (Cr)'].fillna(0) - df['CASH OUT (Dr)'].fillna(0)
 
+    return df
+
+
+def extract_acleda_statement(pdf_path, output_path, progress_callback=None, include_summary=False, use_ocr=True, smart_mode=False, force_smart_ocr=False, **kwargs):
+    df, validation, engine_used = run_with_smart_ocr_fallback(
+        lambda full_page_ocr=False: _extract_acleda_df(
+            pdf_path,
+            progress_callback=progress_callback,
+            include_summary=include_summary,
+            use_ocr=use_ocr,
+            full_page_ocr=full_page_ocr,
+        ),
+        "ACLEDA",
+        smart_mode=smart_mode,
+        force_smart_ocr=force_smart_ocr,
+    )
+
+    if df is None or len(df) == 0:
+        print("No transactions found in the PDF. Generating empty statement.")
+        df = pd.DataFrame(columns=['DATE', 'DESCRIPTIONS', 'CASH OUT (Dr)', 'CASH IN (Cr)', 'BALANCE', 'Statement Amount'])
+
     df.to_csv(output_path, index=False, encoding='utf-8-sig', float_format='%.2f', lineterminator='\r\n')
-    
+
     excel_path = output_path.replace('.csv', '.xlsx')
     with pd.ExcelWriter(excel_path, engine='openpyxl', datetime_format='DD MMM YYYY') as writer:
         df.to_excel(writer, index=False)
-    
-    print(f"Successfully converted ACLEDA! Total transactions extracted: {len(df)}")
+
+    print(f"Successfully converted ACLEDA via {engine_used}! Total transactions extracted: {len(df)} | Discrepancies: {validation['discrepancy_count']}")
     return True

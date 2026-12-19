@@ -613,6 +613,57 @@
             color: var(--text-muted);
         }
 
+        /* Toggle Switch for Auto / Manual Smart OCR */
+        .toggle-switch {
+            position: relative;
+            display: inline-block;
+            width: 36px;
+            height: 20px;
+            flex-shrink: 0;
+        }
+
+        .toggle-switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+            position: absolute;
+        }
+
+        .toggle-slider {
+            position: absolute;
+            cursor: pointer;
+            inset: 0;
+            background: var(--card-border);
+            border-radius: 9999px;
+            transition: background 0.25s ease;
+        }
+
+        .toggle-slider::before {
+            content: "";
+            position: absolute;
+            height: 14px;
+            width: 14px;
+            left: 3px;
+            bottom: 3px;
+            background: #ffffff;
+            border-radius: 50%;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+            transition: transform 0.25s cubic-bezier(0.34, 1.4, 0.64, 1);
+        }
+
+        .toggle-switch input:checked + .toggle-slider {
+            background: var(--brand-gold);
+        }
+
+        .toggle-switch input:checked + .toggle-slider::before {
+            transform: translateX(16px);
+        }
+
+        .toggle-switch input:disabled + .toggle-slider {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+
         /* Luxury Animated Sliding Pill for Export Format */
         .format-slider-track {
             position: relative;
@@ -1002,6 +1053,53 @@
             transform: translateY(-1px);
         }
 
+        .smart-retry-btn {
+            background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+            border: 1px solid #2563eb;
+            color: #ffffff;
+            cursor: pointer;
+            padding: 0.35rem 0.65rem;
+            border-radius: 7px;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.3rem;
+            font-size: 0.74rem;
+            font-weight: 600;
+            font-family: var(--font-body);
+            transition: all 0.2s;
+            box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
+            white-space: nowrap;
+        }
+
+        .smart-retry-btn:hover {
+            background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+            transform: translateY(-1px);
+        }
+
+        .report-btn {
+            background: var(--warning-bg);
+            border: 1px solid var(--warning);
+            color: var(--warning);
+            cursor: pointer;
+            padding: 0.35rem 0.6rem;
+            border-radius: 7px;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.3rem;
+            font-size: 0.74rem;
+            font-weight: 600;
+            font-family: var(--font-body);
+            text-decoration: none;
+            transition: all 0.2s;
+            white-space: nowrap;
+        }
+
+        .report-btn:hover {
+            background: var(--warning);
+            color: #ffffff;
+            transform: translateY(-1px);
+        }
+
         .file-card-progress {
             position: absolute;
             bottom: 0;
@@ -1286,6 +1384,29 @@
                         </label>
                     </div>
 
+                    <div class="option-row">
+                        <label class="switch-label-wrap" for="smart_mode"
+                            title="ON: Auto-run Smart OCR when discrepancies or 0 rows occur. OFF: Fast Parser only (click ⚡ Smart Model manually if needed).">
+                            <span class="toggle-switch">
+                                <input type="checkbox" name="smart_mode" id="smart_mode" {% if smart_ocr_available %}checked{% else %}disabled{% endif %}>
+                                <span class="toggle-slider"></span>
+                            </span>
+                            <span class="switch-title">
+                                Smart OCR Fallback
+                                <span id="smartModeBadge"
+                                    class="pill-badge {% if smart_ocr_available %}pill-active{% else %}pill-disabled{% endif %}">
+                                    {% if smart_ocr_available %}Auto{% else %}Unavailable{% endif %}
+                                </span>
+                            </span>
+                        </label>
+
+                        <label class="switch-label-wrap" for="force_smart_ocr"
+                            title="Skip Fast Parser and start directly with the Smart Local OCR model (best for scanned PDFs)">
+                            <input type="checkbox" name="force_smart_ocr" id="force_smart_ocr" {% if not smart_ocr_available %}disabled{% endif %}>
+                            <span class="switch-title">Start with Smart OCR</span>
+                        </label>
+                    </div>
+
                     <div class="option-row"
                         style="margin-top:0.25rem; border-top:1px dashed var(--card-border); padding-top:0.65rem;">
                         <span class="control-label" style="margin:0;">Export Format:</span>
@@ -1523,6 +1644,23 @@
             });
         }
 
+        // Smart OCR Auto / Manual Toggle Badge
+        const smartModeInput = document.getElementById('smart_mode');
+        const smartModeBadge = document.getElementById('smartModeBadge');
+        if (smartModeInput && smartModeBadge && !smartModeInput.disabled) {
+            const updateSmartBadge = () => {
+                if (smartModeInput.checked) {
+                    smartModeBadge.textContent = 'Auto';
+                    smartModeBadge.className = 'pill-badge pill-active';
+                } else {
+                    smartModeBadge.textContent = 'Manual';
+                    smartModeBadge.className = 'pill-badge pill-disabled';
+                }
+            };
+            smartModeInput.addEventListener('change', updateSmartBadge);
+            updateSmartBadge();
+        }
+
         // Batch Queue & File Upload System
         const dropZone = document.getElementById('dropZone');
         const fileInput = document.getElementById('pdf_file');
@@ -1627,6 +1765,8 @@
                     badgeHtml = `<span class="status-badge badge-done">✓ Done</span>`;
                 } else if (f.status === 'error') {
                     badgeHtml = `<span class="status-badge badge-error">Failed</span>`;
+                } else if (f.status === 'cancelled') {
+                    badgeHtml = `<span class="status-badge badge-pending">Cancelled</span>`;
                 }
 
                 let subtextHtml = '';
@@ -1657,9 +1797,24 @@
                     <div class="file-card-right">
                         <div id="badge-wrap-${f.id}">${badgeHtml}</div>
                         
-                        ${f.status === 'pending' ? `
+                        ${f.status === 'processing' ? `
+                        <button type="button" class="card-icon-btn" onclick="cancelJob('${f.id}')" title="Cancel conversion">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                        </button>` : ''}
+
+                        ${(f.status === 'pending' || f.status === 'cancelled') ? `
                         <button type="button" class="card-icon-btn" onclick="removeFile('${f.id}')" title="Remove statement">
                             <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                        </button>` : ''}
+
+                        ${(f.status === 'success' && f.reportUrl) ? `
+                        <a href="${f.reportUrl}" download="${f.reportFilename || 'discrepancies.txt'}" class="report-btn" title="Download .txt report listing the exact rows with discrepancies">
+                            📄 Report (.txt)
+                        </a>` : ''}
+
+                        ${(f.status === 'error' || f.status === 'cancelled' || (f.status === 'success' && f.reconStatus && f.reconStatus.includes('Discrepanc'))) ? `
+                        <button type="button" class="smart-retry-btn" onclick="retryWithSmartModel('${f.id}')" title="Re-run using Local CPU Smart OCR Model">
+                            ⚡ Smart Model
                         </button>` : ''}
 
                         ${f.status === 'success' ? `
@@ -1722,6 +1877,165 @@
             }
         }
 
+        async function convertSingleFile(f, forceSmartMode = false) {
+            const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
+            const bank = document.getElementById('bank_input').value;
+            const includeSummary = document.getElementById('include_summary').checked ? 'on' : 'off';
+            const ocrCheckbox = document.getElementById('use_ocr');
+            const useOcr = (ocrCheckbox && ocrCheckbox.checked) ? 'on' : 'off';
+            const smartCheckbox = document.getElementById('smart_mode');
+            const smartMode = (forceSmartMode || (smartCheckbox && smartCheckbox.checked)) ? 'on' : 'off';
+            const forceSmartCheckbox = document.getElementById('force_smart_ocr');
+            const forceSmartOcr = (forceSmartMode || (forceSmartCheckbox && forceSmartCheckbox.checked)) ? 'on' : 'off';
+            const exportFormat = document.getElementById('export_format_input').value;
+
+            f.status = 'processing';
+            f.progress = 3;
+            f.stage = 'Uploading statement...';
+            renderFileList();
+
+            const updateCardProgress = (pct, stageText) => {
+                f.progress = pct;
+                f.stage = stageText;
+                const bar = document.getElementById(`prog-bar-${f.id}`);
+                const stage = document.getElementById(`prog-stage-${f.id}`);
+                const badgeWrap = document.getElementById(`badge-wrap-${f.id}`);
+                if (bar) bar.style.width = `${pct}%`;
+                if (stage) stage.innerHTML = `<span>•</span> ${stageText}`;
+                if (badgeWrap) badgeWrap.innerHTML = `<span class="status-badge badge-processing"><span class="spinner-accent"></span> ${Math.round(pct)}%</span>`;
+            };
+
+            const formData = new FormData();
+            formData.append('csrfmiddlewaretoken', csrfToken);
+            formData.append('pdf_file', f.file);
+            formData.append('bank', bank);
+            formData.append('include_summary', includeSummary);
+            formData.append('use_ocr', useOcr);
+            formData.append('smart_mode', smartMode);
+            formData.append('force_smart_ocr', forceSmartOcr);
+            formData.append('export_format', exportFormat);
+
+            try {
+                // 1. Enqueue background job (returns immediately — never times out)
+                const submitResp = await fetch(window.location.href, {
+                    method: 'POST',
+                    body: formData,
+                    headers: {
+                        'x-requested-with': 'XMLHttpRequest'
+                    }
+                });
+
+                if (!submitResp.ok) {
+                    f.status = 'error';
+                    renderFileList();
+                    return;
+                }
+
+                const submitData = await submitResp.json();
+                const jobId = submitData.job_id;
+                if (!jobId) {
+                    f.status = 'error';
+                    renderFileList();
+                    return;
+                }
+                f.jobId = jobId;
+
+                // 2. Poll real page-by-page progress until done, cancelled, or error
+                let finalState = null;
+                while (true) {
+                    await new Promise(r => setTimeout(r, 700));
+                    if (f.cancelRequested) {
+                        f.status = 'cancelled';
+                        f.stage = 'Cancelled';
+                        renderFileList();
+                        return;
+                    }
+                    const statusResp = await fetch(`/job/${jobId}/status/`, {
+                        headers: { 'x-requested-with': 'XMLHttpRequest' }
+                    });
+                    if (!statusResp.ok) {
+                        throw new Error('Failed to check job status');
+                    }
+                    const state = await statusResp.json();
+                    updateCardProgress(state.progress || f.progress, state.stage || 'Processing...');
+
+                    if (state.status === 'done') {
+                        finalState = state;
+                        break;
+                    }
+                    if (state.status === 'cancelled') {
+                        f.status = 'cancelled';
+                        f.stage = 'Cancelled';
+                        renderFileList();
+                        return;
+                    }
+                    if (state.status === 'error') {
+                        throw new Error(state.error || 'Conversion failed');
+                    }
+                }
+
+                // 3. Download converted file blob
+                const dlResp = await fetch(finalState.download_url);
+                if (!dlResp.ok) {
+                    throw new Error('Failed to download converted file');
+                }
+
+                f.progress = 100;
+                f.stage = 'Completed!';
+                f.reconStatus = finalState.reconciliation_status || dlResp.headers.get('X-Reconciliation-Status');
+                f.txCount = finalState.transactions_count || dlResp.headers.get('X-Transactions-Count');
+                f.reportUrl = finalState.report_url || null;
+                f.reportFilename = finalState.report_filename || null;
+
+                const blob = await dlResp.blob();
+                const downloadUrl = window.URL.createObjectURL(blob);
+                const filename = finalState.download_filename || f.file.name.replace('.pdf', exportFormat === 'excel' ? '.xlsx' : '.csv');
+
+                f.blobUrl = downloadUrl;
+                f.filename = filename;
+                f.blob = blob;
+                f.status = 'success';
+            } catch (err) {
+                console.error(err);
+                f.status = 'error';
+            }
+            renderFileList();
+        }
+
+        window.cancelJob = async function (id) {
+            const f = selectedFiles.find(item => item.id === id);
+            if (!f) return;
+            f.cancelRequested = true;
+            f.stage = 'Cancelling...';
+            renderFileList();
+            if (f.jobId) {
+                const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
+                try {
+                    await fetch(`/job/${f.jobId}/cancel/`, {
+                        method: 'POST',
+                        headers: {
+                            'X-CSRFToken': csrfToken,
+                            'x-requested-with': 'XMLHttpRequest'
+                        }
+                    });
+                } catch (err) {
+                    console.error(err);
+                }
+            }
+            f.status = 'cancelled';
+            renderFileList();
+            updateProcessBtn();
+        };
+
+        window.retryWithSmartModel = async function (id) {
+            const f = selectedFiles.find(item => item.id === id);
+            if (!f) return;
+            f.cancelRequested = false;
+            f.jobId = null;
+            await convertSingleFile(f, true);
+            updateProcessBtn();
+        };
+
         processBtn.addEventListener('click', async () => {
             const pendingFiles = selectedFiles.filter(f => f.status === 'pending');
             if (pendingFiles.length === 0) return;
@@ -1729,109 +2043,9 @@
             processBtn.disabled = true;
             zipBtn.style.display = 'none';
 
-            const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
-            const bank = document.getElementById('bank_input').value;
-            const includeSummary = document.getElementById('include_summary').checked ? 'on' : 'off';
-            const ocrCheckbox = document.getElementById('use_ocr');
-            const useOcr = (ocrCheckbox && ocrCheckbox.checked) ? 'on' : 'off';
-            const exportFormat = document.getElementById('export_format_input').value;
-
             for (let i = 0; i < pendingFiles.length; i++) {
-                let f = pendingFiles[i];
-                f.status = 'processing';
-                f.progress = 6;
-                f.stage = 'Scanning PDF pages...';
-                renderFileList();
-
                 processBtn.innerHTML = `<span class="spinner-ring"></span> <span>Converting ${i + 1} of ${pendingFiles.length}...</span>`;
-
-                // Live progress simulator
-                let currentPct = 6;
-                const stages = [
-                    { at: 15, text: 'Scanning PDF pages...' },
-                    { at: 35, text: 'Parsing statement tables...' },
-                    { at: 60, text: 'Extracting amounts & dates...' },
-                    { at: 78, text: 'Normalizing Khmer remarks...' },
-                    { at: 90, text: 'Reconciling ledger balance...' }
-                ];
-
-                const progInterval = setInterval(() => {
-                    if (currentPct < 94) {
-                        const step = (95 - currentPct) * 0.08;
-                        currentPct += Math.max(0.6, step);
-                        f.progress = Math.min(94, currentPct);
-
-                        for (let s of stages) {
-                            if (currentPct >= s.at) f.stage = s.text;
-                        }
-
-                        const bar = document.getElementById(`prog-bar-${f.id}`);
-                        const stage = document.getElementById(`prog-stage-${f.id}`);
-                        const badgeWrap = document.getElementById(`badge-wrap-${f.id}`);
-                        if (bar) bar.style.width = `${f.progress}%`;
-                        if (stage) stage.innerHTML = `<span>•</span> ${f.stage}`;
-                        if (badgeWrap) badgeWrap.innerHTML = `<span class="status-badge badge-processing"><span class="spinner-accent"></span> ${Math.round(f.progress)}%</span>`;
-                    }
-                }, 180);
-
-                const formData = new FormData();
-                formData.append('csrfmiddlewaretoken', csrfToken);
-                formData.append('pdf_file', f.file);
-                formData.append('bank', bank);
-                formData.append('include_summary', includeSummary);
-                formData.append('use_ocr', useOcr);
-                formData.append('export_format', exportFormat);
-
-                try {
-                    const response = await fetch(window.location.href, {
-                        method: 'POST',
-                        body: formData,
-                        headers: {
-                            'x-requested-with': 'XMLHttpRequest'
-                        }
-                    });
-
-                    clearInterval(progInterval);
-
-                    if (response.ok) {
-                        f.progress = 100;
-                        f.stage = 'Completed!';
-
-                        const reconStatus = response.headers.get('X-Reconciliation-Status');
-                        const txCount = response.headers.get('X-Transactions-Count');
-                        if (reconStatus) {
-                            f.reconStatus = reconStatus;
-                            f.txCount = txCount;
-                        }
-
-                        await new Promise(r => setTimeout(r, 200));
-
-                        const blob = await response.blob();
-                        const downloadUrl = window.URL.createObjectURL(blob);
-
-                        let filename = f.file.name.replace('.pdf', exportFormat === 'excel' ? '.xlsx' : '.csv');
-                        const disposition = response.headers.get('Content-Disposition');
-                        if (disposition && disposition.indexOf('filename=') !== -1) {
-                            let filenameRegex = /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/;
-                            let matches = filenameRegex.exec(disposition);
-                            if (matches != null && matches[1]) {
-                                filename = matches[1].replace(/['"]/g, '');
-                            }
-                        }
-
-                        f.blobUrl = downloadUrl;
-                        f.filename = filename;
-                        f.blob = blob;
-                        f.status = 'success';
-                    } else {
-                        f.status = 'error';
-                    }
-                } catch (err) {
-                    clearInterval(progInterval);
-                    console.error(err);
-                    f.status = 'error';
-                }
-                renderFileList();
+                await convertSingleFile(pendingFiles[i], false);
             }
 
             processBtn.innerHTML = `
@@ -1848,19 +2062,30 @@
             }
         });
 
-        // Generate Combined ZIP
-        zipBtn.addEventListener('click', () => {
+        // Generate Combined ZIP (includes any discrepancy .txt reports)
+        zipBtn.addEventListener('click', async () => {
             const successes = selectedFiles.filter(f => f.status === 'success');
             if (successes.length === 0) return;
 
             const zip = new JSZip();
-            successes.forEach(f => {
-                zip.file(f.filename, f.blob);
-            });
-
             zipBtn.disabled = true;
             const originalText = zipBtn.innerHTML;
             zipBtn.innerHTML = '<span class="spinner-ring"></span> Zipping...';
+
+            for (const f of successes) {
+                zip.file(f.filename, f.blob);
+                if (f.reportUrl) {
+                    try {
+                        const rResp = await fetch(f.reportUrl);
+                        if (rResp.ok) {
+                            const rText = await rResp.text();
+                            zip.file(f.reportFilename || f.filename.replace(/\.(csv|xlsx)$/i, '_discrepancies.txt'), rText);
+                        }
+                    } catch (err) {
+                        console.error('Could not bundle discrepancy report:', err);
+                    }
+                }
+            }
 
             zip.generateAsync({ type: "blob" }).then(function (content) {
                 saveAs(content, "CBVH_Bank_Statements.zip");
