@@ -74,16 +74,18 @@ def _write_job_state(job_id, data):
 
 def _read_job_state(job_id):
     with _JOB_STATE_LOCK:
+        meta_path = _job_meta_path(job_id)
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    _JOB_STATE_CACHE[job_id] = data
+                    return dict(data)
+            except Exception:
+                pass
         if job_id in _JOB_STATE_CACHE:
             return dict(_JOB_STATE_CACHE[job_id])
-        meta_path = _job_meta_path(job_id)
-        if not os.path.exists(meta_path):
-            return None
-        try:
-            with open(meta_path, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception:
-            return None
+        return None
 
 
 def _cleanup_stale_jobs(max_age_seconds=3600):
