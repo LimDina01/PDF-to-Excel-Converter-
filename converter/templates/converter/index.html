@@ -1388,14 +1388,14 @@
                         <label class="switch-label-wrap" for="smart_mode"
                             title="ON: Auto-run Smart OCR when discrepancies or 0 rows occur. OFF: Fast Parser only (click ⚡ Smart Model manually if needed).">
                             <span class="toggle-switch">
-                                <input type="checkbox" name="smart_mode" id="smart_mode" {% if smart_ocr_available %}checked{% else %}disabled{% endif %}>
+                                <input type="checkbox" name="smart_mode" id="smart_mode" {% if not smart_ocr_available %}disabled{% endif %}>
                                 <span class="toggle-slider"></span>
                             </span>
                             <span class="switch-title">
                                 Smart OCR Fallback
                                 <span id="smartModeBadge"
-                                    class="pill-badge {% if smart_ocr_available %}pill-active{% else %}pill-disabled{% endif %}">
-                                    {% if smart_ocr_available %}Auto{% else %}Unavailable{% endif %}
+                                    class="pill-badge pill-disabled">
+                                    {% if smart_ocr_available %}Manual{% else %}Unavailable{% endif %}
                                 </span>
                             </span>
                         </label>
