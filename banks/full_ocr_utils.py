@@ -9,11 +9,13 @@ parsers work seamlessly on scanned/image-only PDFs without a GPU.
 
 import os
 import re
+import subprocess
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import numpy as np
 from banks.khmer_utils import clean_khmer_text
-from banks.ocr_utils import is_ocr_available as is_tesseract_available, ocr_crop
+from banks.ocr_utils import get_tesseract_path, is_ocr_available as is_tesseract_available, ocr_crop
 
 _ocr_engine = None
 _ocr_lock = threading.Lock()
@@ -68,10 +70,8 @@ def _needs_khmer_rescue(text, score, x0_pt, x1_pt, page_width):
     has_non_ascii = any(ord(c) > 127 for c in text)
     if has_non_ascii:
         return True
-    # Avoid spawning Khmer Tesseract on clean ASCII English/reference text
-    if _CLEAN_ASCII_TOKEN_RE.match(text):
-        return False
-    if score is not None and float(score) < 0.55:
+    # RapidOCR often misreads Khmer glyphs as low-confidence ASCII (e.g. "s nini", "UmHnJf")
+    if score is not None and float(score) < 0.78:
         return True
     return False
 
@@ -142,6 +142,206 @@ def _split_box_into_words(text, x0, x1, top, bottom):
             'top': top,
             'bottom': bottom,
         })
+    return words
+
+
+def _run_tesseract_pure_khm(pil_crop):
+    """Run pure Tesseract (-l khm --psm 6) on a small cropped Khmer strip."""
+    tess_path = get_tesseract_path()
+    if not tess_path:
+        return None
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as f:
+            tmp_path = f.name
+        pil_crop.save(tmp_path)
+        res = subprocess.run(
+            [tess_path, tmp_path, 'stdout', '-l', 'khm', '--psm', '6'],
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=10,
+        )
+        txt = ' '.join((res.stdout or '').split()).strip()
+        if txt and _has_khmer(txt):
+            return clean_khmer_text(txt)
+    except Exception:
+        pass
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+    return None
+
+
+def _run_tesseract_tsv_lines(pil_img, page_width, x_scale, y_scale):
+    """
+    Run Tesseract (-l khm+eng --psm 6 tsv) once over the description zone
+    (12%..68% of page width) and return grouped lines that contain Khmer script.
+    """
+    tess_path = get_tesseract_path()
+    if not tess_path:
+        return []
+
+    x_off_px = int(pil_img.width * 0.12)
+    x_end_px = int(pil_img.width * 0.68)
+    if x_end_px <= x_off_px:
+        return []
+
+    desc_crop = pil_img.crop((x_off_px, 0, x_end_px, pil_img.height))
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as f:
+            tmp_path = f.name
+        desc_crop.save(tmp_path)
+        res = subprocess.run(
+            [tess_path, tmp_path, 'stdout', '-l', 'khm+eng', '--psm', '6', 'tsv'],
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=20,
+        )
+    except Exception:
+        return []
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+    lines_map = {}
+    for raw_line in (res.stdout or '').splitlines()[1:]:
+        cols = raw_line.split('\t')
+        if len(cols) < 12:
+            continue
+        txt = cols[11].strip()
+        if not txt:
+            continue
+        try:
+            left = int(cols[6])
+            top = int(cols[7])
+            w = int(cols[8])
+            h = int(cols[9])
+            conf = float(cols[10])
+        except ValueError:
+            continue
+        if w <= 0 or h <= 0:
+            continue
+
+        line_key = (cols[2], cols[3], cols[4])
+        lines_map.setdefault(line_key, []).append({
+            'text': txt,
+            'conf': conf,
+            'x0': (x_off_px + left) * x_scale,
+            'x1': (x_off_px + left + w) * x_scale,
+            'top': top * y_scale,
+            'bottom': (top + h) * y_scale,
+        })
+
+    khmer_lines = []
+    for line_words in lines_map.values():
+        khm_words = [
+            w for w in line_words
+            if _has_khmer(w['text']) and (len(w['text']) >= 2 or w['conf'] >= 45.0)
+        ]
+        if khm_words:
+            khmer_lines.append(line_words)
+    return khmer_lines
+
+
+def _merge_tesseract_khmer_lines(words, pil_img, page_width, x_scale, y_scale):
+    """
+    Merge Tesseract-detected Khmer lines into RapidOCR's word list:
+    - If RapidOCR detected the line (e.g. garbled Khmer at the end as 's nini' or 'UmHnJf'),
+      replace the garbled tail with Tesseract's Khmer words.
+    - If RapidOCR dropped the entire line when Khmer was present, insert the line's words.
+    """
+    khmer_lines = _run_tesseract_tsv_lines(pil_img, page_width, x_scale, y_scale)
+    if not khmer_lines:
+        return words
+
+    zone_min_x = page_width * 0.12
+    zone_max_x = page_width * 0.68
+
+    for line_words in khmer_lines:
+        line_words.sort(key=lambda w: w['x0'])
+        first_khm_idx = next(
+            i for i, w in enumerate(line_words)
+            if _has_khmer(w['text']) and (len(w['text']) >= 2 or w['conf'] >= 45.0)
+        )
+
+        # Include any low-confidence or short all-caps English-dictionary misreads
+        # immediately preceding the Khmer word (e.g. 'MS US' before 'ឈៀង')
+        khm_start_idx = first_khm_idx
+        while khm_start_idx > 0:
+            prev_w = line_words[khm_start_idx - 1]
+            t = prev_w['text']
+            if _has_khmer(t) or prev_w['conf'] < 50.0 or (len(t) <= 3 and t.isalpha() and t.isupper()):
+                khm_start_idx -= 1
+            else:
+                break
+
+        khm_segment = line_words[khm_start_idx:]
+        khm_x0 = min(w['x0'] for w in khm_segment)
+        khm_x1 = max(w['x1'] for w in khm_segment)
+        khm_top = min(w['top'] for w in khm_segment)
+        khm_bot = max(w['bottom'] for w in khm_segment)
+
+        # If we expanded left over non-Khmer tokens, re-read that small strip with pure '-l khm'
+        if khm_start_idx < first_khm_idx:
+            crop_box = (
+                max(0, int(khm_x0 / x_scale) - 10),
+                max(0, int(khm_top / y_scale) - 8),
+                min(pil_img.width, int(khm_x1 / x_scale) + 10),
+                min(pil_img.height, int(khm_bot / y_scale) + 8),
+            )
+            pure_khm = _run_tesseract_pure_khm(pil_img.crop(crop_box))
+            if pure_khm:
+                khm_words_out = _split_box_into_words(pure_khm, khm_x0, khm_x1, khm_top, khm_bot)
+            else:
+                khm_words_out = [
+                    {
+                        'text': clean_khmer_text(w['text']) if _has_khmer(w['text']) else w['text'],
+                        'x0': w['x0'], 'x1': w['x1'], 'top': w['top'], 'bottom': w['bottom'],
+                    }
+                    for w in khm_segment
+                ]
+        else:
+            khm_words_out = [
+                {
+                    'text': clean_khmer_text(w['text']) if _has_khmer(w['text']) else w['text'],
+                    'x0': w['x0'], 'x1': w['x1'], 'top': w['top'], 'bottom': w['bottom'],
+                }
+                for w in khm_segment
+            ]
+
+        line_top = min(w['top'] for w in line_words)
+        line_bot = max(w['bottom'] for w in line_words)
+
+        # Find RapidOCR words in the description zone that vertically overlap this line
+        matching_indices = []
+        for idx, rw in enumerate(words):
+            if rw['x0'] < zone_min_x or rw['x1'] > zone_max_x:
+                continue
+            ov_top = max(line_top, rw['top'])
+            ov_bot = min(line_bot, rw['bottom'])
+            if ov_bot > ov_top:
+                min_h = min(line_bot - line_top, rw['bottom'] - rw['top'])
+                if min_h > 0 and (ov_bot - ov_top) >= 0.35 * min_h:
+                    matching_indices.append(idx)
+
+        if matching_indices:
+            # Remove RapidOCR's garbled tail starting at khm_x0, keep clean English prefix
+            drop_set = {idx for idx in matching_indices if words[idx]['x0'] >= khm_x0 - 4.0}
+            if drop_set:
+                words = [rw for idx, rw in enumerate(words) if idx not in drop_set]
+            words.extend(khm_words_out)
+        else:
+            # RapidOCR dropped the entire line when Khmer was present; inject full line
+            prefix_words = [
+                {'text': w['text'], 'x0': w['x0'], 'x1': w['x1'], 'top': w['top'], 'bottom': w['bottom']}
+                for w in line_words[:khm_start_idx]
+            ]
+            words.extend(prefix_words)
+            words.extend(khm_words_out)
+
     return words
 
 
@@ -217,6 +417,9 @@ def extract_words_ocr(pdf_path, page_index, page_width, page_height, dpi=240, mi
             continue
 
         words.extend(_split_box_into_words(clean_text, x0, x1, top, bottom))
+
+    if can_rescue_khmer:
+        words = _merge_tesseract_khmer_lines(words, pil_img, page_width, x_scale, y_scale)
 
     with _cache_lock:
         if len(_page_ocr_cache) >= _MAX_CACHE_ENTRIES:
