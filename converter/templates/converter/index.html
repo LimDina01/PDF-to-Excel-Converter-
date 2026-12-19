@@ -1807,10 +1807,10 @@
                             <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                         </button>` : ''}
 
-                        ${(f.status === 'success' && f.reportUrl) ? `
-                        <a href="${f.reportUrl}" download="${f.reportFilename || 'discrepancies.txt'}" class="report-btn" title="Download .txt report listing the exact rows with discrepancies">
+                        ${(f.status === 'success' && (f.reportBlobUrl || f.reportUrl)) ? `
+                        <button type="button" class="report-btn" id="rep-${f.id}" title="Download .txt report listing the exact rows with discrepancies">
                             📄 Report (.txt)
-                        </a>` : ''}
+                        </button>` : ''}
 
                         ${(f.status === 'error' || f.status === 'cancelled' || (f.status === 'success' && f.reconStatus && f.reconStatus.includes('Discrepanc'))) ? `
                         <button type="button" class="smart-retry-btn" onclick="retryWithSmartModel('${f.id}')" title="Re-run using Local CPU Smart OCR Model">
@@ -1836,6 +1836,19 @@
                             const a = document.createElement('a');
                             a.href = f.blobUrl;
                             a.download = f.filename;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                        });
+                    }
+                }
+                if (f.status === 'success' && f.reportBlobUrl) {
+                    const repBtn = document.getElementById(`rep-${f.id}`);
+                    if (repBtn) {
+                        repBtn.addEventListener('click', () => {
+                            const a = document.createElement('a');
+                            a.href = f.reportBlobUrl;
+                            a.download = f.reportFilename || 'discrepancies.txt';
                             document.body.appendChild(a);
                             a.click();
                             a.remove();
@@ -1994,6 +2007,25 @@
                 f.blobUrl = downloadUrl;
                 f.filename = filename;
                 f.blob = blob;
+
+                // Pre-fetch discrepancy .txt report immediately while session is active
+                f.reportBlob = null;
+                f.reportBlobUrl = null;
+                if (finalState.report_url) {
+                    try {
+                        const repResp = await fetch(finalState.report_url, {
+                            headers: { 'x-requested-with': 'XMLHttpRequest' }
+                        });
+                        if (repResp.ok && !repResp.redirected) {
+                            const repBlob = await repResp.blob();
+                            f.reportBlob = repBlob;
+                            f.reportBlobUrl = window.URL.createObjectURL(repBlob);
+                        }
+                    } catch (repErr) {
+                        console.error('Could not pre-fetch discrepancy report:', repErr);
+                    }
+                }
+
                 f.status = 'success';
             } catch (err) {
                 console.error(err);
@@ -2074,12 +2106,15 @@
 
             for (const f of successes) {
                 zip.file(f.filename, f.blob);
-                if (f.reportUrl) {
+                const rName = f.reportFilename || f.filename.replace(/\.(csv|xlsx)$/i, '_discrepancies.txt');
+                if (f.reportBlob) {
+                    zip.file(rName, f.reportBlob);
+                } else if (f.reportUrl) {
                     try {
                         const rResp = await fetch(f.reportUrl);
-                        if (rResp.ok) {
+                        if (rResp.ok && !rResp.redirected) {
                             const rText = await rResp.text();
-                            zip.file(f.reportFilename || f.filename.replace(/\.(csv|xlsx)$/i, '_discrepancies.txt'), rText);
+                            zip.file(rName, rText);
                         }
                     } catch (err) {
                         console.error('Could not bundle discrepancy report:', err);
