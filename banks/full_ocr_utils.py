@@ -47,7 +47,7 @@ def _get_ocr_engine():
         with _ocr_lock:
             if _ocr_engine is None:
                 from rapidocr_onnxruntime import RapidOCR
-                _ocr_engine = RapidOCR()
+                _ocr_engine = RapidOCR(use_angle_cls=False)
     return _ocr_engine
 
 
@@ -183,7 +183,7 @@ def _run_tesseract_tsv_lines(pil_img, page_width, x_scale, y_scale):
         return []
 
     x_off_px = int(pil_img.width * 0.12)
-    x_end_px = int(pil_img.width * 0.68)
+    x_end_px = int(pil_img.width * 0.65)
     if x_end_px <= x_off_px:
         return []
 
@@ -237,9 +237,15 @@ def _run_tesseract_tsv_lines(pil_img, page_width, x_scale, y_scale):
 
     khmer_lines = []
     for line_words in lines_map.values():
+        line_upper = " ".join(w['text'].upper() for w in line_words)
+        if 'TRANSACTION' in line_upper and ('DETAILS' in line_upper or 'TYPE' in line_upper):
+            continue
         khm_words = [
             w for w in line_words
-            if _has_khmer(w['text']) and (len(w['text']) >= 2 or w['conf'] >= 45.0)
+            if _has_khmer(w['text']) and (
+                sum(1 for c in w['text'] if 0x1780 <= ord(c) <= 0x17FF) >= 2
+                or w['conf'] >= 75.0
+            )
         ]
         if khm_words:
             khmer_lines.append(line_words)
@@ -258,13 +264,16 @@ def _merge_tesseract_khmer_lines(words, pil_img, page_width, x_scale, y_scale):
         return words
 
     zone_min_x = page_width * 0.12
-    zone_max_x = page_width * 0.68
+    zone_max_x = page_width * 0.65
 
     for line_words in khmer_lines:
         line_words.sort(key=lambda w: w['x0'])
         first_khm_idx = next(
             i for i, w in enumerate(line_words)
-            if _has_khmer(w['text']) and (len(w['text']) >= 2 or w['conf'] >= 45.0)
+            if _has_khmer(w['text']) and (
+                sum(1 for c in w['text'] if 0x1780 <= ord(c) <= 0x17FF) >= 2
+                or w['conf'] >= 75.0
+            )
         )
 
         # Include any low-confidence or short all-caps English-dictionary misreads
